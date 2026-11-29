@@ -1,0 +1,16 @@
+name: mihwar
+description: مِحور MIHWAR - تطبيق تعليمي للفصل الدراسي
+publish_to: 'none'
+version: 0.1.0+1
+environment:
+  sdk: '>=3.0.0 <4.0.0'
+dependencies:
+  flutter:
+    sdk: flutter
+  shelf: ^1.4.1
+  shelf_web_socket: ^2.0.0
+  web_socket_channel: ^2.4.0
+  shared_preferences: ^2.2.0
+  wakelock_plus: ^1.2.0
+flutter:
+  uses-material-design: true
