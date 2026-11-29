@@ -1,9 +1,13 @@
 import 'package:flutter/material.dart';
-import 'package:wakelock_plus/wakelock_plus.dart';
-import 'server.dart';
+import 'db.dart';
 import 'student_client.dart';
+import 'teacher.dart';
 
-void main() => runApp(const MihwarApp());
+Future<void> main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  await Db.i.init();
+  runApp(const MihwarApp());
+}
 
 class MihwarApp extends StatelessWidget {
   const MihwarApp({super.key});
@@ -16,9 +20,6 @@ class MihwarApp extends StatelessWidget {
         home: const RoleScreen(),
       );
 }
-
-String hm(DateTime t) =>
-    '${t.hour.toString().padLeft(2, '0')}:${t.minute.toString().padLeft(2, '0')}:${t.second.toString().padLeft(2, '0')}';
 
 class RoleScreen extends StatelessWidget {
   const RoleScreen({super.key});
@@ -38,7 +39,7 @@ class RoleScreen extends StatelessWidget {
                   icon: const Icon(Icons.school),
                   label: const Text('أنا أستاذ', style: TextStyle(fontSize: 20)),
                   onPressed: () => Navigator.push(
-                      context, MaterialPageRoute(builder: (_) => const TeacherSetup())),
+                      context, MaterialPageRoute(builder: (_) => const TeacherGate())),
                 ),
               ),
               const SizedBox(height: 16),
@@ -55,216 +56,6 @@ class RoleScreen extends StatelessWidget {
             ]),
           ),
         ),
-      );
-}
-
-// ===================== الأستاذ =====================
-class TeacherSetup extends StatefulWidget {
-  const TeacherSetup({super.key});
-  @override
-  State<TeacherSetup> createState() => _TeacherSetupState();
-}
-
-class _TeacherSetupState extends State<TeacherSetup> {
-  final title = TextEditingController();
-  bool busy = false;
-
-  Future<void> start() async {
-    setState(() => busy = true);
-    final s = ClassroomServer();
-    try {
-      await s.start(title.text.trim().isEmpty ? 'حصة جديدة' : title.text.trim());
-      if (!mounted) return;
-      Navigator.pushReplacement(
-          context, MaterialPageRoute(builder: (_) => TeacherSession(server: s)));
-    } catch (e) {
-      if (mounted) {
-        setState(() => busy = false);
-        ScaffoldMessenger.of(context)
-            .showSnackBar(SnackBar(content: Text('تعذر تشغيل الخادم: $e')));
-      }
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) => Scaffold(
-        appBar: AppBar(title: const Text('إنشاء حصة')),
-        body: Padding(
-          padding: const EdgeInsets.all(20),
-          child: Column(children: [
-            TextField(
-                controller: title,
-                decoration: const InputDecoration(
-                    labelText: 'عنوان الدرس', border: OutlineInputBorder())),
-            const SizedBox(height: 12),
-            const Text(
-                'فعّل نقطة اتصال (Hotspot) من هاتفك أو اتصل بشبكة Wi-Fi مشتركة مع المتعلمين، ثم ابدأ الحصة.'),
-            const SizedBox(height: 20),
-            SizedBox(
-                width: double.infinity,
-                height: 52,
-                child: FilledButton(
-                    onPressed: busy ? null : start, child: const Text('بدء الحصة'))),
-          ]),
-        ),
-      );
-}
-
-class TeacherSession extends StatefulWidget {
-  const TeacherSession({super.key, required this.server});
-  final ClassroomServer server;
-  @override
-  State<TeacherSession> createState() => _TeacherSessionState();
-}
-
-class _TeacherSessionState extends State<TeacherSession> {
-  final q = TextEditingController();
-  final sum = TextEditingController();
-  ClassroomServer get s => widget.server;
-
-  @override
-  void initState() {
-    super.initState();
-    WakelockPlus.enable();
-  }
-
-  @override
-  void dispose() {
-    WakelockPlus.disable();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) => AnimatedBuilder(
-        animation: s,
-        builder: (context, _) {
-          final acc = s.participants.values.where((p) => p.approval == 'accepted').toList();
-          final off = acc.where((p) => p.link == 'offline').length;
-          return DefaultTabController(
-            length: 4,
-            child: Scaffold(
-              appBar: AppBar(
-                title: Text(s.title),
-                actions: [
-                  IconButton(
-                      icon: const Icon(Icons.stop_circle_outlined),
-                      tooltip: 'إنهاء الحصة',
-                      onPressed: () async {
-                        await s.stop();
-                        if (context.mounted) Navigator.pop(context);
-                      })
-                ],
-                bottom: const TabBar(isScrollable: true, tabs: [
-                  Tab(text: 'المشاركون'),
-                  Tab(text: 'السؤال والإجابات'),
-                  Tab(text: 'الخلاصة'),
-                  Tab(text: 'الإشعارات'),
-                ]),
-              ),
-              body: Column(children: [
-                Container(
-                  width: double.infinity,
-                  color: Theme.of(context).colorScheme.primaryContainer,
-                  padding: const EdgeInsets.all(12),
-                  child: Column(children: [
-                    Text('رمز الحصة: ${s.code}',
-                        style: const TextStyle(fontSize: 26, fontWeight: FontWeight.bold)),
-                    Text('عنوان الخادم: ${s.ips.isEmpty ? "غير متاح" : s.ips.join(" ، ")}',
-                        textDirection: TextDirection.ltr),
-                    Text('متصلون: ${acc.length - off}   غير متصلين: $off'),
-                  ]),
-                ),
-                Expanded(
-                  child: TabBarView(children: [
-                    // المشاركون
-                    ListView(children: [
-                      for (final p in s.participants.values)
-                        ListTile(
-                          leading: const Icon(Icons.person),
-                          title: Text(p.name),
-                          subtitle: Text(p.approval == 'pending'
-                              ? 'بانتظار القبول'
-                              : p.approval == 'rejected'
-                                  ? 'مرفوض'
-                                  : {
-                                      'online': 'متصل',
-                                      'background': 'في الخلفية',
-                                      'offline': 'غير متصل'
-                                    }[p.link]!),
-                          trailing: p.approval == 'pending'
-                              ? Row(mainAxisSize: MainAxisSize.min, children: [
-                                  IconButton(
-                                      icon: const Icon(Icons.check_circle, color: Colors.green),
-                                      onPressed: () => s.accept(p.id)),
-                                  IconButton(
-                                      icon: const Icon(Icons.cancel, color: Colors.red),
-                                      onPressed: () => s.reject(p.id)),
-                                ])
-                              : null,
-                        ),
-                    ]),
-                    // السؤال والإجابات
-                    ListView(padding: const EdgeInsets.all(12), children: [
-                      TextField(
-                          controller: q,
-                          minLines: 2,
-                          maxLines: 5,
-                          decoration: const InputDecoration(
-                              labelText: 'نص السؤال', border: OutlineInputBorder())),
-                      const SizedBox(height: 8),
-                      FilledButton(
-                          onPressed: () {
-                            if (q.text.trim().isNotEmpty) s.setQuestion(q.text.trim());
-                          },
-                          child: const Text('عرض السؤال للمتعلمين')),
-                      const SizedBox(height: 8),
-                      Wrap(spacing: 8, children: [
-                        for (final e in {'open': 'فتح الإجابة', 'paused': 'تعليق', 'closed': 'إغلاق'}.entries)
-                          ChoiceChip(
-                              label: Text(e.value),
-                              selected: s.phase == e.key,
-                              onSelected: (_) => s.setPhase(e.key)),
-                      ]),
-                      const Divider(height: 28),
-                      Text('إجابات السؤال الحالي (${s.currentAnswers.length})'),
-                      for (final a in s.currentAnswers)
-                        Card(
-                          child: SwitchListTile(
-                            title: Text(a.text),
-                            subtitle: Text('${a.name} • ${hm(a.at)}'),
-                            value: a.shown,
-                            onChanged: (_) => s.toggleShow(a.id),
-                          ),
-                        ),
-                    ]),
-                    // الخلاصة
-                    ListView(padding: const EdgeInsets.all(12), children: [
-                      TextField(
-                          controller: sum,
-                          minLines: 6,
-                          maxLines: 12,
-                          decoration: const InputDecoration(
-                              labelText: 'نص الخلاصة', border: OutlineInputBorder())),
-                      const SizedBox(height: 8),
-                      FilledButton(
-                          onPressed: () => s.publishSummary(sum.text),
-                          child: const Text('اعتماد الخلاصة وعرضها')),
-                      if (s.summary != null)
-                        TextButton(
-                            onPressed: () => s.publishSummary(''),
-                            child: const Text('إخفاء الخلاصة')),
-                    ]),
-                    // الإشعارات
-                    ListView(children: [
-                      for (final e in s.events)
-                        ListTile(dense: true, title: Text(e.text), trailing: Text(hm(e.at))),
-                    ]),
-                  ]),
-                ),
-              ]),
-            ),
-          );
-        },
       );
 }
 
@@ -300,7 +91,8 @@ class _JoinScreenState extends State<JoinScreen> {
             TextField(
                 controller: name,
                 decoration: const InputDecoration(
-                    labelText: 'اسمك', border: OutlineInputBorder())),
+                    labelText: 'اسمك الكامل (كما في لائحة القسم)',
+                    border: OutlineInputBorder())),
             const SizedBox(height: 12),
             TextField(
                 controller: code,

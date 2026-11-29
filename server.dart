@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart';
 import 'package:shelf/shelf_io.dart' as io;
 import 'package:shelf_web_socket/shelf_web_socket.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
+import 'roster.dart';
 
 class Participant {
   Participant(this.id, this.name);
@@ -15,6 +16,7 @@ class Participant {
   String link = 'online'; // online | background | offline
   DateTime lastBeat = DateTime.now();
   WebSocketChannel? ch;
+  bool inRoster = false;
 }
 
 class Answer {
@@ -41,6 +43,9 @@ class ClassroomServer extends ChangeNotifier {
   String phase = 'open'; // open | paused | closed
   String? summary;
   List<String> ips = [];
+  String className = '';
+  String subject = '';
+  final Map<String, String> _roster = {};
   final participants = <String, Participant>{};
   final answers = <Answer>[];
   final events = <LogEvent>[];
@@ -49,8 +54,26 @@ class ClassroomServer extends ChangeNotifier {
 
   String get qid => 'q$qNo';
 
-  Future<void> start(String lessonTitle) async {
+  /// أسماء المدرجين في القسم ولم يطلبوا الانضمام بعد.
+  List<String> get missing {
+    final joined = participants.values
+        .where((p) => p.approval != 'rejected')
+        .map((p) => normName(p.name))
+        .toSet();
+    return [
+      for (final e in _roster.entries)
+        if (!joined.contains(e.key)) e.value
+    ];
+  }
+
+  Future<void> start(String lessonTitle,
+      {String className = '', String subject = '', List<String> roster = const []}) async {
     title = lessonTitle;
+    this.className = className;
+    this.subject = subject;
+    for (final n in roster) {
+      _roster[normName(n)] = n;
+    }
     code = (100000 + Random.secure().nextInt(900000)).toString();
     final handler = webSocketHandler((WebSocketChannel ch, String? protocol) {
       ch.stream.listen(
@@ -97,9 +120,11 @@ class ClassroomServer extends ChangeNotifier {
       final name = '${m['name']}'.trim();
       var p = participants[id];
       if (p == null) {
-        p = Participant(id, name.isEmpty ? 'متعلم' : name);
+        final display = _roster[normName(name)];
+        p = Participant(id, display ?? (name.isEmpty ? 'متعلم' : name));
+        p.inRoster = display != null;
         participants[id] = p;
-        _log('طلب انضمام: ${p.name}');
+        _log(p.inRoster ? 'طلب انضمام: ${p.name}' : 'طلب انضمام (غير مدرج في القسم): ${p.name}');
       }
       p.ch = ch;
       _chPid[ch] = id;
