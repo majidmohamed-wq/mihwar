@@ -16,7 +16,7 @@ jobs:
         with:
           channel: stable
       - name: Organize files
-        run: mkdir -p lib && mv main.dart server.dart student_client.dart lib/
+        run: mkdir -p lib && mv *.dart lib/
       - name: Use fixed signing key
         run: mkdir -p ~/.android && cp debug.keystore ~/.android/debug.keystore
       - name: Generate Android project
