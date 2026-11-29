@@ -2,7 +2,9 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
+import 'dart:typed_data';
 import 'package:flutter/foundation.dart';
+import 'package:shelf/shelf.dart';
 import 'package:shelf/shelf_io.dart' as io;
 import 'package:shelf_web_socket/shelf_web_socket.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
@@ -17,12 +19,14 @@ class Participant {
   DateTime lastBeat = DateTime.now();
   WebSocketChannel? ch;
   bool inRoster = false;
+  String? conflictWith; // معرّف جهاز آخر متصل بالاسم نفسه
 }
 
 class Answer {
   Answer(this.id, this.pid, this.name, this.qid, this.text) : at = DateTime.now();
-  final String id, pid, name, qid, text;
-  final DateTime at;
+  final String id, pid, name, qid;
+  String text;
+  DateTime at;
   bool shown = false;
 }
 
@@ -35,17 +39,24 @@ class LogEvent {
 /// خادم الحصة: يعمل داخل هاتف الأستاذ.
 class ClassroomServer extends ChangeNotifier {
   HttpServer? _http;
-  Timer? _watch;
+  RawDatagramSocket? _udp;
+  Timer? _watch, _beacon;
   String code = '';
   String title = '';
+  String className = '';
+  String subject = '';
   String question = '';
+  String stage = '';
+  String note = '';
   int qNo = 0;
   String phase = 'open'; // open | paused | closed
   String? summary;
+  Map<String, dynamic>? support;
+  Uint8List? _supBytes;
+  String _supMime = 'image/jpeg';
+  int _supVer = 0;
   List<String> ips = [];
-  String className = '';
-  String subject = '';
-  final Map<String, String> _roster = {};
+  final Map<String, String> _roster = {}; // اسم موحّد -> الاسم الأصلي
   final participants = <String, Participant>{};
   final answers = <Answer>[];
   final events = <LogEvent>[];
@@ -53,29 +64,43 @@ class ClassroomServer extends ChangeNotifier {
   final _seen = <String>{};
 
   String get qid => 'q$qNo';
+  bool get hasRoster => _roster.isNotEmpty;
+  List<String> get rosterNames => _roster.values.toList();
+  Uint8List? get supportBytes => _supBytes;
+  List<Answer> get currentAnswers => answers.where((a) => a.qid == qid).toList();
 
-  /// أسماء المدرجين في القسم ولم يطلبوا الانضمام بعد.
-  List<String> get missing {
-    final joined = participants.values
-        .where((p) => p.approval != 'rejected')
-        .map((p) => normName(p.name))
-        .toSet();
-    return [
-      for (final e in _roster.entries)
-        if (!joined.contains(e.key)) e.value
-    ];
+  int get connected =>
+      participants.values.where((p) => p.approval == 'accepted' && p.link != 'offline').length;
+  int get total => _roster.isEmpty
+      ? participants.values.where((p) => p.approval == 'accepted').length
+      : _roster.length;
+
+  Participant? acceptedByName(String display) {
+    final k = normName(display);
+    for (final p in participants.values) {
+      if (p.approval == 'accepted' && normName(p.name) == k) return p;
+    }
+    return null;
   }
 
+  bool _taken(String key) => participants.values.any(
+      (p) => p.approval == 'accepted' && normName(p.name) == key && p.link != 'offline');
+
   Future<void> start(String lessonTitle,
-      {String className = '', String subject = '', List<String> roster = const []}) async {
+      {String className = '',
+      String subject = '',
+      String classCode = '',
+      List<String> roster = const []}) async {
     title = lessonTitle;
     this.className = className;
     this.subject = subject;
+    code = classCode.isEmpty
+        ? 'MIH-${1000 + Random.secure().nextInt(9000)}'
+        : normCode(classCode);
     for (final n in roster) {
       _roster[normName(n)] = n;
     }
-    code = (100000 + Random.secure().nextInt(900000)).toString();
-    final handler = webSocketHandler((WebSocketChannel ch, String? protocol) {
+    final ws = webSocketHandler((WebSocketChannel ch, String? protocol) {
       ch.stream.listen(
         (raw) {
           try {
@@ -86,8 +111,21 @@ class ClassroomServer extends ChangeNotifier {
         onError: (_) => _chPid.remove(ch),
       );
     });
+    FutureOr<Response> handler(Request req) {
+      final seg = req.url.pathSegments;
+      if (seg.length == 2 &&
+          seg[0] == 'support' &&
+          _supBytes != null &&
+          seg[1] == '$_supVer') {
+        return Response.ok(_supBytes!,
+            headers: {'content-type': _supMime, 'cache-control': 'max-age=3600'});
+      }
+      return ws(req);
+    }
+
     _http = await io.serve(handler, InternetAddress.anyIPv4, 8080);
     ips = await _localIps();
+    await _startBeacon();
     _watch = Timer.periodic(const Duration(seconds: 3), (_) => _check());
     notifyListeners();
   }
@@ -98,8 +136,32 @@ class ClassroomServer extends ChangeNotifier {
     return [for (final i in list) for (final a in i.addresses) a.address];
   }
 
+  /// بثّ دوري على الشبكة المحلية ليجد هاتفُ المتعلم هاتفَ الأستاذ تلقائياً.
+  Future<void> _startBeacon() async {
+    try {
+      final s = await RawDatagramSocket.bind(InternetAddress.anyIPv4, 0);
+      s.broadcastEnabled = true;
+      _udp = s;
+      final targets = <String>{'255.255.255.255'};
+      for (final ip in ips) {
+        final p = ip.split('.');
+        if (p.length == 4) targets.add('${p[0]}.${p[1]}.${p[2]}.255');
+      }
+      final data = utf8.encode('MIHWAR|$code|8080');
+      _beacon = Timer.periodic(const Duration(seconds: 2), (_) {
+        for (final t in targets) {
+          try {
+            _udp?.send(data, InternetAddress(t), 8081);
+          } catch (_) {}
+        }
+      });
+    } catch (_) {}
+  }
+
   Future<void> stop() async {
     _watch?.cancel();
+    _beacon?.cancel();
+    _udp?.close();
     for (final p in participants.values) {
       try {
         await p.ch?.sink.close();
@@ -111,20 +173,51 @@ class ClassroomServer extends ChangeNotifier {
   // ---------- رسائل المتعلمين ----------
   void _handle(WebSocketChannel ch, Map<String, dynamic> m) {
     final t = m['t'];
+    if (t == 'hello') {
+      if (normCode('${m['code']}') != code) {
+        _send(ch, {'t': 'error', 'msg': 'كود القسم غير صحيح'});
+        return;
+      }
+      _send(ch, {
+        't': 'roster',
+        'className': className,
+        'title': title,
+        'free': _roster.isEmpty,
+        'names': [
+          for (final e in _roster.entries) {'n': e.value, 'taken': _taken(e.key)}
+        ],
+      });
+      return;
+    }
     if (t == 'join') {
-      if (m['code'] != code) {
-        _send(ch, {'t': 'error', 'msg': 'رمز الحصة غير صحيح'});
+      if (normCode('${m['code']}') != code) {
+        _send(ch, {'t': 'error', 'msg': 'كود القسم غير صحيح'});
         return;
       }
       final id = '${m['cid']}';
       final name = '${m['name']}'.trim();
+      final key = normName(name);
+      final display = _roster[key];
+      if (_roster.isNotEmpty && display == null) {
+        _send(ch, {'t': 'error', 'msg': 'الاسم غير موجود في لائحة القسم'});
+        return;
+      }
       var p = participants[id];
       if (p == null) {
-        final display = _roster[normName(name)];
         p = Participant(id, display ?? (name.isEmpty ? 'متعلم' : name));
         p.inRoster = display != null;
+        for (final o in participants.values) {
+          if (o.id != id &&
+              o.approval == 'accepted' &&
+              normName(o.name) == key &&
+              o.link != 'offline') {
+            p.conflictWith = o.id;
+          }
+        }
         participants[id] = p;
-        _log(p.inRoster ? 'طلب انضمام: ${p.name}' : 'طلب انضمام (غير مدرج في القسم): ${p.name}');
+        _log(p.conflictWith != null
+            ? 'طلب انضمام بالاسم نفسه من جهاز ثانٍ: ${p.name}'
+            : 'طلب انضمام: ${p.name}');
       }
       p.ch = ch;
       _chPid[ch] = id;
@@ -158,10 +251,21 @@ class ClassroomServer extends ChangeNotifier {
         break;
       case 'answer':
         final aid = '${m['aid']}';
-        final ok = phase == 'open' && m['qid'] == qid;
+        var ok = phase == 'open' && m['qid'] == qid;
         if (ok && _seen.add(aid)) {
-          answers.add(Answer(aid, p.id, p.name, qid, '${m['text']}'));
-          _log('وصلت إجابة من ${p.name}');
+          final idx = answers.indexWhere((a) => a.pid == p.id && a.qid == qid);
+          if (idx >= 0) {
+            if (answers[idx].shown) {
+              ok = false;
+            } else {
+              answers[idx].text = '${m['text']}';
+              answers[idx].at = DateTime.now();
+              _log('عدّل ${p.name} إجابته');
+            }
+          } else {
+            answers.add(Answer(aid, p.id, p.name, qid, '${m['text']}'));
+            _log('وصلت إجابة من ${p.name}');
+          }
         }
         _send(ch, {'t': 'ack', 'aid': aid, 'ok': ok});
         break;
@@ -198,7 +302,16 @@ class ClassroomServer extends ChangeNotifier {
   void accept(String id) {
     final p = participants[id];
     if (p == null) return;
+    final key = normName(p.name);
+    for (final o in participants.values) {
+      if (o.id != id && o.approval == 'accepted' && normName(o.name) == key) {
+        o.approval = 'rejected';
+        _send(o.ch, {'t': 'rejected'});
+        _log('تم استبدال الجهاز السابق للمتعلم ${o.name}');
+      }
+    }
     p.approval = 'accepted';
+    p.conflictWith = null;
     p.link = 'online';
     p.lastBeat = DateTime.now();
     _log('تم قبول ${p.name}');
@@ -214,11 +327,18 @@ class ClassroomServer extends ChangeNotifier {
     notifyListeners();
   }
 
-  void setQuestion(String text) {
+  void setQuestion(String text, String stg) {
     qNo++;
     question = text;
+    stage = stg;
+    note = '';
     summary = null;
     phase = 'open';
+    _broadcast();
+  }
+
+  void setNote(String text) {
+    note = text.trim();
     _broadcast();
   }
 
@@ -238,7 +358,26 @@ class ClassroomServer extends ChangeNotifier {
     _broadcast();
   }
 
-  List<Answer> get currentAnswers => answers.where((a) => a.qid == qid).toList();
+  void setSupportImage(Uint8List bytes, String ext, String supTitle) {
+    _supBytes = bytes;
+    _supMime = {'png': 'image/png', 'gif': 'image/gif', 'webp': 'image/webp'}[ext.toLowerCase()] ??
+        'image/jpeg';
+    _supVer++;
+    support = {'kind': 'image', 'title': supTitle, 'url': '/support/$_supVer'};
+    _broadcast();
+  }
+
+  void setSupportText(String supTitle, String text) {
+    _supBytes = null;
+    support = {'kind': 'text', 'title': supTitle, 'text': text};
+    _broadcast();
+  }
+
+  void clearSupport() {
+    _supBytes = null;
+    support = null;
+    _broadcast();
+  }
 
   // ---------- مساعدات ----------
   Map<String, dynamic> _stateFor() => {
@@ -247,9 +386,12 @@ class ClassroomServer extends ChangeNotifier {
         'phase': phase,
         'qid': qid,
         'question': question,
+        'stage': stage,
+        'note': note,
+        'support': support,
         'shown': [
           for (final a in answers)
-            if (a.shown && a.qid == qid) a.text
+            if (a.shown && a.qid == qid) {'n': a.name, 't': a.text}
         ],
         'summary': summary,
       };

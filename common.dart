@@ -17,8 +17,11 @@ Future<bool> confirm(BuildContext context, String msg) async {
   return r == true;
 }
 
-Future<String?> askText(BuildContext context, String title, String label) async {
-  final c = TextEditingController();
+const stages = ['الملاحظة', 'الوصف', 'التفسير', 'التحليل', 'المقارنة', 'الاستنتاج', 'التركيب'];
+
+Future<String?> askText(BuildContext context, String title, String label,
+    {String initial = ''}) async {
+  final c = TextEditingController(text: initial);
   final ok = await showDialog<bool>(
     context: context,
     builder: (ctx) => AlertDialog(

@@ -17,16 +17,35 @@ class Db {
 
   Future<void> init() async {
     final path = p.join(await getDatabasesPath(), 'mihwar.db');
-    _db = await openDatabase(path, version: 1, onCreate: (db, v) async {
+    _db = await openDatabase(path, version: 2, onCreate: (db, v) async {
       await db.execute(
           'CREATE TABLE teacher(id INTEGER PRIMARY KEY, email TEXT UNIQUE, name TEXT, salt TEXT, hash TEXT)');
       await db.execute(
-          'CREATE TABLE klass(id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT, level TEXT)');
+          'CREATE TABLE klass(id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT, level TEXT, code TEXT, track TEXT)');
       await db.execute(
           'CREATE TABLE student(id INTEGER PRIMARY KEY AUTOINCREMENT, class_id INTEGER, name TEXT)');
       await db.execute(
           'CREATE TABLE lesson(id INTEGER PRIMARY KEY AUTOINCREMENT, subject TEXT, level TEXT, title TEXT, ord INTEGER)');
+    }, onUpgrade: (db, oldV, newV) async {
+      if (oldV < 2) {
+        await db.execute('ALTER TABLE klass ADD COLUMN code TEXT');
+        await db.execute('ALTER TABLE klass ADD COLUMN track TEXT');
+        final used = <String>{};
+        for (final r in await db.query('klass')) {
+          await db.update('klass', {'code': _newCode(used)},
+              where: 'id = ?', whereArgs: [r['id']]);
+        }
+      }
     });
+  }
+
+  static String _newCode(Set<String> used) {
+    const a = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+    final r = Random.secure();
+    while (true) {
+      final c = 'MIH-${List.generate(4, (_) => a[r.nextInt(a.length)]).join()}';
+      if (used.add(c)) return c;
+    }
   }
 
   // ---------- حساب الأستاذ (محلي، كلمة المرور مشفّرة بملح) ----------
@@ -64,10 +83,13 @@ class Db {
 
   // ---------- الأقسام والمتعلمون ----------
   Future<List<DbRow>> classes() => _db.rawQuery(
-      'SELECT k.id, k.name, k.level, (SELECT COUNT(*) FROM student s WHERE s.class_id = k.id) AS n FROM klass k ORDER BY k.level, k.name');
+      'SELECT k.id, k.name, k.level, k.track, k.code, (SELECT COUNT(*) FROM student s WHERE s.class_id = k.id) AS n FROM klass k ORDER BY k.level, k.name');
 
-  Future<int> addClass(String name, String level) =>
-      _db.insert('klass', {'name': name, 'level': level});
+  Future<int> addClass(String name, String level, String track) async {
+    final used = (await _db.query('klass', columns: ['code'])).map((r) => '${r['code']}').toSet();
+    return _db.insert('klass',
+        {'name': name, 'level': level, 'track': track, 'code': _newCode(used)});
+  }
 
   Future<void> deleteClass(int id) async {
     await _db.delete('student', where: 'class_id = ?', whereArgs: [id]);
@@ -83,6 +105,10 @@ class Db {
       b.insert('student', {'class_id': classId, 'name': n});
     }
     await b.commit(noResult: true);
+  }
+
+  Future<void> renameStudent(int id, String name) async {
+    await _db.update('student', {'name': name}, where: 'id = ?', whereArgs: [id]);
   }
 
   Future<void> deleteStudent(int id) async {

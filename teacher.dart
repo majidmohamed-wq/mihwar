@@ -1,5 +1,8 @@
+import 'dart:convert';
+import 'dart:typed_data';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 import 'common.dart';
 import 'db.dart';
@@ -179,6 +182,7 @@ class _ClassesScreenState extends State<ClassesScreen> {
 
   Future<void> _add() async {
     final nameC = TextEditingController();
+    final trackC = TextEditingController();
     String level = levels[0];
     final ok = await showDialog<bool>(
       context: context,
@@ -189,6 +193,10 @@ class _ClassesScreenState extends State<ClassesScreen> {
             TextField(
                 controller: nameC,
                 decoration: const InputDecoration(labelText: 'اسم القسم')),
+            const SizedBox(height: 8),
+            TextField(
+                controller: trackC,
+                decoration: const InputDecoration(labelText: 'المسلك / الشعبة (اختياري)')),
             const SizedBox(height: 12),
             DropdownButtonFormField<String>(
               value: level,
@@ -204,7 +212,7 @@ class _ClassesScreenState extends State<ClassesScreen> {
       ),
     );
     if (ok == true && nameC.text.trim().isNotEmpty) {
-      await Db.i.addClass(nameC.text.trim(), level);
+      await Db.i.addClass(nameC.text.trim(), level, trackC.text.trim());
       _load();
     }
   }
@@ -221,13 +229,18 @@ class _ClassesScreenState extends State<ClassesScreen> {
                   ListTile(
                     leading: const Icon(Icons.groups),
                     title: Text('${k['name']}'),
-                    subtitle: Text('${k['level']} • ${k['n']} متعلم'),
+                    subtitle: Text(
+                        '${k['level']}${('${k['track'] ?? ''}').isEmpty ? '' : ' • ${k['track']}'} • ${k['n']} متعلم\nكود القسم: ${k['code']}'),
+                    isThreeLine: true,
                     onTap: () async {
                       await Navigator.push(
                           context,
                           MaterialPageRoute(
                               builder: (_) =>
-                                  ClassDetail(id: k['id'] as int, name: '${k['name']}')));
+                                  ClassDetail(
+                                      id: k['id'] as int,
+                                      name: '${k['name']}',
+                                      code: '${k['code']}')));
                       _load();
                     },
                   ),
@@ -236,9 +249,9 @@ class _ClassesScreenState extends State<ClassesScreen> {
 }
 
 class ClassDetail extends StatefulWidget {
-  const ClassDetail({super.key, required this.id, required this.name});
+  const ClassDetail({super.key, required this.id, required this.name, required this.code});
   final int id;
-  final String name;
+  final String name, code;
   @override
   State<ClassDetail> createState() => _ClassDetailState();
 }
@@ -260,6 +273,23 @@ class _ClassDetailState extends State<ClassDetail> {
   void _snack(String m) =>
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(m)));
 
+  Future<void> _addNew(List<String> names) async {
+    final existing = students.map((s) => normName('${s['name']}')).toSet();
+    final fresh = names.where((n) => !existing.contains(normName(n))).toList();
+    if (fresh.isEmpty) {
+      _snack('لم يُعثر على أسماء جديدة');
+      return;
+    }
+    if (!mounted) return;
+    final preview = fresh.take(5).join('\n');
+    final ok = await confirm(context,
+        'سيتم إضافة ${fresh.length} متعلم، منهم:\n$preview${fresh.length > 5 ? '\n...' : ''}');
+    if (!ok) return;
+    await Db.i.addStudents(widget.id, fresh);
+    _load();
+    _snack('تمت إضافة ${fresh.length} متعلم');
+  }
+
   Future<void> _addOne() async {
     final n = await askText(context, 'إضافة متعلم', 'الاسم الكامل');
     if (n == null) return;
@@ -277,24 +307,38 @@ class _ClassDetailState extends State<ClassDetail> {
         _snack('تعذر قراءة الملف');
         return;
       }
-      final names = parseRosterBytes(f.bytes!, f.name);
-      final existing = students.map((s) => normName('${s['name']}')).toSet();
-      final fresh = names.where((n) => !existing.contains(normName(n))).toList();
-      if (fresh.isEmpty) {
-        _snack('لم يُعثر على أسماء جديدة في الملف');
-        return;
-      }
-      if (!mounted) return;
-      final preview = fresh.take(5).join('\n');
-      final ok = await confirm(context,
-          'سيتم إضافة ${fresh.length} متعلم، منهم:\n$preview${fresh.length > 5 ? '\n...' : ''}');
-      if (!ok) return;
-      await Db.i.addStudents(widget.id, fresh);
-      _load();
-      _snack('تمت إضافة ${fresh.length} متعلم');
+      await _addNew(parseRosterBytes(f.bytes!, f.name));
     } catch (e) {
       _snack('تعذر استيراد الملف. استعمل xlsx أو csv، واجعل الأسماء في عمود واحد.');
     }
+  }
+
+  Future<void> _paste() async {
+    final c = TextEditingController();
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('لصق الأسماء'),
+        content: TextField(
+            controller: c,
+            minLines: 6,
+            maxLines: 10,
+            decoration: const InputDecoration(hintText: 'اسم متعلم في كل سطر')),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('إلغاء')),
+          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('متابعة')),
+        ],
+      ),
+    );
+    if (ok != true) return;
+    await _addNew(parseRosterBytes(Uint8List.fromList(utf8.encode(c.text)), 'paste.txt'));
+  }
+
+  Future<void> _rename(DbRow s) async {
+    final n = await askText(context, 'تعديل الاسم', 'الاسم الكامل', initial: '${s['name']}');
+    if (n == null) return;
+    await Db.i.renameStudent(s['id'] as int, n);
+    _load();
   }
 
   Future<void> _deleteClass() async {
@@ -308,34 +352,58 @@ class _ClassDetailState extends State<ClassDetail> {
         appBar: AppBar(title: Text(widget.name), actions: [
           IconButton(
               icon: const Icon(Icons.upload_file), tooltip: 'استيراد من Excel', onPressed: _import),
+          IconButton(icon: const Icon(Icons.content_paste), tooltip: 'لصق أسماء', onPressed: _paste),
           IconButton(icon: const Icon(Icons.person_add), tooltip: 'إضافة متعلم', onPressed: _addOne),
           IconButton(icon: const Icon(Icons.delete), tooltip: 'حذف القسم', onPressed: _deleteClass),
         ]),
-        body: students.isEmpty
-            ? const Padding(
-                padding: EdgeInsets.all(24),
-                child: Center(
-                    child: Text(
-                        'لا يوجد متعلمون. استورد لائحة من Excel (عمود واحد للاسم الكامل) أو أضفهم يدوياً.',
-                        textAlign: TextAlign.center)))
-            : ListView(children: [
-                Padding(
-                    padding: const EdgeInsets.all(12),
-                    child: Text('عدد المتعلمين: ${students.length}')),
-                for (final s in students)
-                  ListTile(
-                    leading: const Icon(Icons.person),
-                    title: Text('${s['name']}'),
-                    trailing: IconButton(
-                        icon: const Icon(Icons.close),
-                        onPressed: () async {
-                          if (await confirm(context, 'حذف ${s['name']}؟')) {
-                            await Db.i.deleteStudent(s['id'] as int);
-                            _load();
-                          }
-                        }),
-                  ),
-              ]),
+        body: Column(children: [
+          Card(
+            margin: const EdgeInsets.all(12),
+            child: ListTile(
+              leading: const Icon(Icons.vpn_key),
+              title: Text(widget.code,
+                  textDirection: TextDirection.ltr,
+                  style: const TextStyle(fontSize: 26, fontWeight: FontWeight.bold, letterSpacing: 2)),
+              subtitle: const Text('كود القسم الثابت — يعطيه الأستاذ للمتعلمين'),
+              trailing: IconButton(
+                  icon: const Icon(Icons.copy),
+                  onPressed: () {
+                    Clipboard.setData(ClipboardData(text: widget.code));
+                    _snack('تم نسخ الكود');
+                  }),
+            ),
+          ),
+          Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 16),
+              child: Align(
+                  alignment: AlignmentDirectional.centerStart,
+                  child: Text('عدد المتعلمين: ${students.length}'))),
+          Expanded(
+            child: students.isEmpty
+                ? const Padding(
+                    padding: EdgeInsets.all(24),
+                    child: Center(
+                        child: Text(
+                            'لا يوجد متعلمون. استورد لائحة من Excel أو الصق الأسماء أو أضفهم يدوياً.',
+                            textAlign: TextAlign.center)))
+                : ListView(children: [
+                    for (final s in students)
+                      ListTile(
+                        leading: const Icon(Icons.person),
+                        title: Text('${s['name']}'),
+                        onTap: () => _rename(s),
+                        trailing: IconButton(
+                            icon: const Icon(Icons.close),
+                            onPressed: () async {
+                              if (await confirm(context, 'حذف ${s['name']}؟')) {
+                                await Db.i.deleteStudent(s['id'] as int);
+                                _load();
+                              }
+                            }),
+                      ),
+                  ]),
+          ),
+        ]),
       );
 }
 
@@ -465,7 +533,10 @@ class _StartSessionState extends State<StartSession> {
     final srv = ClassroomServer();
     try {
       await srv.start(title,
-          className: '${cls!['name']}', subject: subject, roster: names);
+          className: '${cls!['name']}',
+          subject: subject,
+          classCode: '${cls!['code']}',
+          roster: names);
       if (!mounted) return;
       Navigator.pushReplacement(
           context, MaterialPageRoute(builder: (_) => TeacherSession(server: srv)));
@@ -571,7 +642,11 @@ class TeacherSession extends StatefulWidget {
 
 class _TeacherSessionState extends State<TeacherSession> {
   final q = TextEditingController();
+  final note = TextEditingController();
   final sum = TextEditingController();
+  final supTitle = TextEditingController();
+  final supText = TextEditingController();
+  String stage = stages[0];
   ClassroomServer get s => widget.server;
 
   @override
@@ -586,151 +661,248 @@ class _TeacherSessionState extends State<TeacherSession> {
     super.dispose();
   }
 
+  void _snack(String m) =>
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(m)));
+
   String _linkText(Participant p) => {
-        'online': 'متصل',
+        'online': 'متصل الآن',
         'background': 'في الخلفية',
         'offline': 'غير متصل'
       }[p.link]!;
 
+  Color _linkColor(Participant? p) {
+    if (p == null) return Colors.grey.shade400;
+    switch (p.link) {
+      case 'online':
+        return Colors.green;
+      case 'background':
+        return Colors.orange;
+      default:
+        return Colors.grey;
+    }
+  }
+
+  Future<void> _pickImage() async {
+    try {
+      final res = await FilePicker.platform.pickFiles(type: FileType.image, withData: true);
+      if (res == null) return;
+      final f = res.files.single;
+      if (f.bytes == null) {
+        _snack('تعذر قراءة الصورة');
+        return;
+      }
+      if (f.bytes!.length > 12 * 1024 * 1024) {
+        _snack('الصورة كبيرة جداً (أكثر من 12 ميغابايت)');
+        return;
+      }
+      final t = supTitle.text.trim();
+      s.setSupportImage(f.bytes!, f.extension ?? 'jpg', t.isEmpty ? f.name : t);
+    } catch (e) {
+      _snack('تعذر اختيار الصورة');
+    }
+  }
+
+  Widget _participantsTab() {
+    final pending = s.participants.values.where((p) => p.approval == 'pending').toList();
+    return ListView(children: [
+      for (final p in pending)
+        ListTile(
+          tileColor: Colors.amber.shade50,
+          leading: const Icon(Icons.how_to_reg),
+          title: Text(p.name),
+          subtitle: Text(p.conflictWith != null
+              ? 'تنبيه: هذا الاسم متصل بجهاز آخر الآن. القبول يستبدل الجهاز السابق.'
+              : 'طلب انضمام'),
+          trailing: Row(mainAxisSize: MainAxisSize.min, children: [
+            IconButton(
+                icon: const Icon(Icons.check_circle, color: Colors.green),
+                onPressed: () => s.accept(p.id)),
+            IconButton(
+                icon: const Icon(Icons.cancel, color: Colors.red),
+                onPressed: () => s.reject(p.id)),
+          ]),
+        ),
+      if (s.hasRoster)
+        for (final n in s.rosterNames)
+          Builder(builder: (context) {
+            final p = s.acceptedByName(n);
+            return ListTile(
+              dense: true,
+              leading: CircleAvatar(radius: 7, backgroundColor: _linkColor(p)),
+              title: Text(n),
+              trailing: Text(p == null ? 'لم ينضم' : _linkText(p)),
+            );
+          })
+      else
+        for (final p in s.participants.values.where((p) => p.approval == 'accepted'))
+          ListTile(
+            dense: true,
+            leading: CircleAvatar(radius: 7, backgroundColor: _linkColor(p)),
+            title: Text(p.name),
+            trailing: Text(_linkText(p)),
+          ),
+    ]);
+  }
+
+  Widget _supportTab() {
+    final sup = s.support;
+    return ListView(padding: const EdgeInsets.all(12), children: [
+      TextField(
+          controller: supTitle,
+          decoration: const InputDecoration(
+              labelText: 'عنوان الدعامة (اختياري)', border: OutlineInputBorder())),
+      const SizedBox(height: 8),
+      FilledButton.icon(
+          icon: const Icon(Icons.image),
+          label: const Text('اختيار صورة / خريطة / وثيقة مصورة'),
+          onPressed: _pickImage),
+      const Divider(height: 28),
+      TextField(
+          controller: supText,
+          minLines: 4,
+          maxLines: 10,
+          decoration: const InputDecoration(
+              labelText: 'نص تاريخي أو وثيقة مكتوبة', border: OutlineInputBorder())),
+      const SizedBox(height: 8),
+      OutlinedButton(
+          onPressed: () {
+            if (supText.text.trim().isEmpty) return;
+            s.setSupportText(supTitle.text.trim(), supText.text.trim());
+          },
+          child: const Text('عرض النص كدعامة')),
+      if (sup != null) ...[
+        const Divider(height: 28),
+        Text('الدعامة المعروضة الآن: ${sup['title'] ?? ''}',
+            style: const TextStyle(fontWeight: FontWeight.bold)),
+        const SizedBox(height: 8),
+        if (sup['kind'] == 'image' && s.supportBytes != null)
+          SizedBox(height: 220, child: Image.memory(s.supportBytes!, fit: BoxFit.contain)),
+        if (sup['kind'] == 'text') Text('${sup['text']}'),
+        TextButton(onPressed: s.clearSupport, child: const Text('إزالة الدعامة')),
+      ],
+    ]);
+  }
+
+  Widget _questionTab() => ListView(padding: const EdgeInsets.all(12), children: [
+        const Text('مرحلة الاشتغال'),
+        Wrap(spacing: 6, children: [
+          for (final g in stages)
+            ChoiceChip(
+                label: Text(g), selected: stage == g, onSelected: (_) => setState(() => stage = g)),
+        ]),
+        const SizedBox(height: 8),
+        TextField(
+            controller: q,
+            minLines: 2,
+            maxLines: 5,
+            decoration:
+                const InputDecoration(labelText: 'نص السؤال', border: OutlineInputBorder())),
+        const SizedBox(height: 8),
+        FilledButton(
+            onPressed: () {
+              if (q.text.trim().isNotEmpty) s.setQuestion(q.text.trim(), stage);
+            },
+            child: const Text('عرض السؤال للمتعلمين')),
+        const SizedBox(height: 8),
+        Wrap(spacing: 8, children: [
+          for (final e in {'open': 'فتح الإجابة', 'paused': 'تعليق', 'closed': 'إغلاق'}.entries)
+            ChoiceChip(
+                label: Text(e.value),
+                selected: s.phase == e.key,
+                onSelected: (_) => s.setPhase(e.key)),
+        ]),
+        const Divider(height: 28),
+        TextField(
+            controller: note,
+            decoration: const InputDecoration(
+                labelText: 'توضيح أو توجيه للجميع', border: OutlineInputBorder())),
+        const SizedBox(height: 8),
+        OutlinedButton(onPressed: () => s.setNote(note.text), child: const Text('نشر التوضيح')),
+        const Divider(height: 28),
+        Text('إجابات السؤال الحالي (${s.currentAnswers.length})'),
+        for (final a in s.currentAnswers)
+          Card(
+            child: SwitchListTile(
+              title: Text(a.text),
+              subtitle: Text('${a.name} • ${hm(a.at)}'),
+              value: a.shown,
+              onChanged: (_) => s.toggleShow(a.id),
+            ),
+          ),
+      ]);
+
   @override
   Widget build(BuildContext context) => AnimatedBuilder(
         animation: s,
-        builder: (context, _) {
-          final acc = s.participants.values.where((p) => p.approval == 'accepted').toList();
-          final off = acc.where((p) => p.link == 'offline').length;
-          final missing = s.missing;
-          return DefaultTabController(
-            length: 4,
-            child: Scaffold(
-              appBar: AppBar(
-                title: Text(s.title),
-                actions: [
-                  IconButton(
-                      icon: const Icon(Icons.stop_circle_outlined),
-                      tooltip: 'إنهاء الحصة',
-                      onPressed: () async {
-                        if (!await confirm(context, 'إنهاء الحصة؟')) return;
-                        await s.stop();
-                        if (context.mounted) Navigator.pop(context);
-                      })
-                ],
-                bottom: const TabBar(isScrollable: true, tabs: [
-                  Tab(text: 'المشاركون'),
-                  Tab(text: 'السؤال والإجابات'),
-                  Tab(text: 'الخلاصة'),
-                  Tab(text: 'الإشعارات'),
-                ]),
-              ),
-              body: Column(children: [
-                Container(
-                  width: double.infinity,
-                  color: Theme.of(context).colorScheme.primaryContainer,
-                  padding: const EdgeInsets.all(12),
-                  child: Column(children: [
-                    Text('رمز الحصة: ${s.code}',
-                        style: const TextStyle(fontSize: 26, fontWeight: FontWeight.bold)),
-                    Text('عنوان الخادم: ${s.ips.isEmpty ? "غير متاح" : s.ips.join(" ، ")}',
-                        textDirection: TextDirection.ltr),
-                    Text('${s.className} • ${s.subject}'),
-                    Text('متصلون: ${acc.length - off}   غير متصلين: $off   لم ينضموا: ${missing.length}'),
-                  ]),
-                ),
-                Expanded(
-                  child: TabBarView(children: [
-                    // المشاركون
-                    ListView(children: [
-                      for (final p in s.participants.values)
-                        ListTile(
-                          leading: const Icon(Icons.person),
-                          title: Text(p.name),
-                          subtitle: Text(
-                              '${p.approval == 'pending' ? 'بانتظار القبول' : p.approval == 'rejected' ? 'مرفوض' : _linkText(p)}'
-                              '${p.inRoster ? '' : ' • غير مدرج في القسم'}'),
-                          trailing: p.approval == 'pending'
-                              ? Row(mainAxisSize: MainAxisSize.min, children: [
-                                  IconButton(
-                                      icon: const Icon(Icons.check_circle, color: Colors.green),
-                                      onPressed: () => s.accept(p.id)),
-                                  IconButton(
-                                      icon: const Icon(Icons.cancel, color: Colors.red),
-                                      onPressed: () => s.reject(p.id)),
-                                ])
-                              : null,
-                        ),
-                      if (missing.isNotEmpty) ...[
-                        const Divider(),
-                        Padding(
-                            padding: const EdgeInsets.all(12),
-                            child: Text('لم ينضموا بعد (${missing.length})',
-                                style: const TextStyle(fontWeight: FontWeight.bold))),
-                        for (final n in missing)
-                          ListTile(
-                              dense: true,
-                              leading: const Icon(Icons.person_outline),
-                              title: Text(n)),
-                      ],
-                    ]),
-                    // السؤال والإجابات
-                    ListView(padding: const EdgeInsets.all(12), children: [
-                      TextField(
-                          controller: q,
-                          minLines: 2,
-                          maxLines: 5,
-                          decoration: const InputDecoration(
-                              labelText: 'نص السؤال', border: OutlineInputBorder())),
-                      const SizedBox(height: 8),
-                      FilledButton(
-                          onPressed: () {
-                            if (q.text.trim().isNotEmpty) s.setQuestion(q.text.trim());
-                          },
-                          child: const Text('عرض السؤال للمتعلمين')),
-                      const SizedBox(height: 8),
-                      Wrap(spacing: 8, children: [
-                        for (final e in {'open': 'فتح الإجابة', 'paused': 'تعليق', 'closed': 'إغلاق'}.entries)
-                          ChoiceChip(
-                              label: Text(e.value),
-                              selected: s.phase == e.key,
-                              onSelected: (_) => s.setPhase(e.key)),
-                      ]),
-                      const Divider(height: 28),
-                      Text('إجابات السؤال الحالي (${s.currentAnswers.length})'),
-                      for (final a in s.currentAnswers)
-                        Card(
-                          child: SwitchListTile(
-                            title: Text(a.text),
-                            subtitle: Text('${a.name} • ${hm(a.at)}'),
-                            value: a.shown,
-                            onChanged: (_) => s.toggleShow(a.id),
-                          ),
-                        ),
-                    ]),
-                    // الخلاصة
-                    ListView(padding: const EdgeInsets.all(12), children: [
-                      TextField(
-                          controller: sum,
-                          minLines: 6,
-                          maxLines: 12,
-                          decoration: const InputDecoration(
-                              labelText: 'نص الخلاصة', border: OutlineInputBorder())),
-                      const SizedBox(height: 8),
-                      FilledButton(
-                          onPressed: () => s.publishSummary(sum.text),
-                          child: const Text('اعتماد الخلاصة وعرضها')),
-                      if (s.summary != null)
-                        TextButton(
-                            onPressed: () => s.publishSummary(''),
-                            child: const Text('إخفاء الخلاصة')),
-                    ]),
-                    // الإشعارات
-                    ListView(children: [
-                      for (final e in s.events)
-                        ListTile(dense: true, title: Text(e.text), trailing: Text(hm(e.at))),
-                    ]),
-                  ]),
-                ),
+        builder: (context, _) => DefaultTabController(
+          length: 5,
+          child: Scaffold(
+            appBar: AppBar(
+              title: Text(s.title),
+              actions: [
+                IconButton(
+                    icon: const Icon(Icons.stop_circle_outlined),
+                    tooltip: 'إنهاء الحصة',
+                    onPressed: () async {
+                      if (!await confirm(context, 'إنهاء الحصة؟')) return;
+                      await s.stop();
+                      if (context.mounted) Navigator.pop(context);
+                    })
+              ],
+              bottom: const TabBar(isScrollable: true, tabs: [
+                Tab(text: 'المشاركون'),
+                Tab(text: 'الدعامة'),
+                Tab(text: 'السؤال والإجابات'),
+                Tab(text: 'الخلاصة'),
+                Tab(text: 'الإشعارات'),
               ]),
             ),
-          );
-        },
+            body: Column(children: [
+              Container(
+                width: double.infinity,
+                color: Theme.of(context).colorScheme.primaryContainer,
+                padding: const EdgeInsets.all(10),
+                child: Column(children: [
+                  Text('كود القسم: ${s.code}',
+                      textDirection: TextDirection.ltr,
+                      style: const TextStyle(fontSize: 24, fontWeight: FontWeight.bold)),
+                  Text('${s.className} • ${s.subject}'),
+                  Text('عدد المتصلين: ${s.connected} / ${s.total}',
+                      style: const TextStyle(fontSize: 16)),
+                  Text('عنوان الخادم (احتياطي): ${s.ips.isEmpty ? "غير متاح" : s.ips.join(" ، ")}',
+                      style: const TextStyle(fontSize: 12), textDirection: TextDirection.ltr),
+                ]),
+              ),
+              Expanded(
+                child: TabBarView(children: [
+                  _participantsTab(),
+                  _supportTab(),
+                  _questionTab(),
+                  ListView(padding: const EdgeInsets.all(12), children: [
+                    TextField(
+                        controller: sum,
+                        minLines: 6,
+                        maxLines: 12,
+                        decoration: const InputDecoration(
+                            labelText: 'المنتوج النهائي - خلاصة الدرس',
+                            border: OutlineInputBorder())),
+                    const SizedBox(height: 8),
+                    FilledButton(
+                        onPressed: () => s.publishSummary(sum.text),
+                        child: const Text('اعتماد الخلاصة وإرسالها للمتعلمين')),
+                    if (s.summary != null)
+                      TextButton(
+                          onPressed: () => s.publishSummary(''),
+                          child: const Text('إخفاء الخلاصة')),
+                  ]),
+                  ListView(children: [
+                    for (final e in s.events)
+                      ListTile(dense: true, title: Text(e.text), trailing: Text(hm(e.at))),
+                  ]),
+                ]),
+              ),
+            ]),
+          ),
+        ),
       );
 }

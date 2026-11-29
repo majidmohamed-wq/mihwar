@@ -70,3 +70,10 @@ List<String> parseRosterBytes(Uint8List bytes, String fileName) {
   }
   return _pickNames(rows);
 }
+
+/// توحيد كود القسم: MIH-XXXX
+String normCode(String s) {
+  var t = s.trim().toUpperCase().replaceAll(RegExp(r'\s+'), '');
+  if (!t.startsWith('MIH-') && t.length == 4) t = 'MIH-$t';
+  return t;
+}

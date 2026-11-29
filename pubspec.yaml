@@ -1,7 +1,7 @@
 name: mihwar
 description: مِحور MIHWAR - تطبيق تعليمي للفصل الدراسي
 publish_to: 'none'
-version: 0.2.0+2
+version: 0.3.0+3
 environment:
   sdk: '>=3.5.0 <4.0.0'
 dependencies:
