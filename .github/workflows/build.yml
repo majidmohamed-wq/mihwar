@@ -35,7 +35,12 @@ jobs:
           sed -i 's#<application#<uses-permission android:name="android.permission.INTERNET"/>\n    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE"/>\n    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>\n    <uses-permission android:name="android.permission.WAKE_LOCK"/>\n    <application android:usesCleartextTraffic="true"#' android/app/src/main/AndroidManifest.xml
 
       - name: Fix archive dependency
-        run: flutter pub add archive:^3.6.1
+        run: |
+          cat >> pubspec.yaml <<'EOF'
+
+          dependency_overrides:
+            archive: ^3.6.1
+          EOF
 
       - run: flutter pub get
 
